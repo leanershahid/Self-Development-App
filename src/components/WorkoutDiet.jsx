@@ -12,41 +12,29 @@ import {
 } from './ui';
 
 const TODAY = new Date().toISOString().split('T')[0];
-const GEMINI_API_KEY = import.meta.env.VITE_GEMINI_API_KEY;
+const GROQ_API_KEY = import.meta.env.VITE_GROQ_API_KEY;
 
-// Ask Gemini to estimate macros for a food/serving description, as strict JSON.
-// Uses constrained JSON output (responseSchema) instead of prompting for JSON in prose,
-// so the model emits only the four numbers with no preamble/markdown — this is what
-// actually cuts latency, along with a tight maxOutputTokens cap and thinking disabled.
-async function estimateMacrosWithGemini(foodName) {
-  if (!GEMINI_API_KEY) throw new Error('Gemini API key not found (VITE_GEMINI_API_KEY).');
-  const prompt = `Estimate kcal, protein (g), carbs (g), and fat (g) for: "${foodName}". Assume one typical serving if no quantity is given.`;
-  const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent', {
+// Ask Groq (free tier, same provider ScriptWriter already uses successfully)
+// to estimate macros for a food/serving description, as strict JSON.
+// Previously this called a Gemini model name ("gemini-3.6-flash") that
+// doesn't exist, so every request 400'd — switched providers rather than
+// guess at a real Gemini model id tied to its own separate free-tier limits.
+async function estimateMacrosWithGroq(foodName) {
+  if (!GROQ_API_KEY) throw new Error('Groq API key not found (VITE_GROQ_API_KEY).');
+  const prompt = `Estimate kcal, protein (g), carbs (g), and fat (g) for: "${foodName}". Assume one typical serving if no quantity is given. Respond with ONLY raw JSON (no markdown, no code fences, no explanation) in exactly this shape: {"kcal": number, "protein": number, "carbs": number, "fat": number}`;
+  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${GROQ_API_KEY}` },
     body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.1,
-        maxOutputTokens: 100,
-        thinkingConfig: { thinkingBudget: 0 },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: 'OBJECT',
-          properties: {
-            kcal: { type: 'NUMBER' },
-            protein: { type: 'NUMBER' },
-            carbs: { type: 'NUMBER' },
-            fat: { type: 'NUMBER' },
-          },
-          required: ['kcal', 'protein', 'carbs', 'fat'],
-        },
-      },
+      model: 'openai/gpt-oss-120b',
+      messages: [{ role: 'user', content: prompt }],
+      temperature: 0.1,
+      max_tokens: 300,
     }),
   });
-  if (!res.ok) throw new Error(`Gemini API error: ${res.status}`);
+  if (!res.ok) throw new Error(`Groq API error: ${res.status}`);
   const json = await res.json();
-  const text = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  const text = json.choices?.[0]?.message?.content || '';
   const match = text.match(/\{[\s\S]*\}/);
   if (!match) throw new Error('Could not parse AI response.');
   const parsed = JSON.parse(match[0]);
@@ -404,7 +392,7 @@ function FoodLogger({ targets }) {
     setEstimating(true);
     setAiError(null);
     try {
-      const est = await estimateMacrosWithGemini(foodName.trim());
+      const est = await estimateMacrosWithGroq(foodName.trim());
       setKcal(String(est.kcal));
       setProtein(String(est.protein));
       setCarbs(String(est.carbs));
